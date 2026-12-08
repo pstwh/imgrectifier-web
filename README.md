@@ -1,7 +1,11 @@
 # imgrectifier-web
 
-Flatten photos of documents in the browser. It runs the [imgrectifier](https://github.com/pstwh/imgrectifier) models with
-[onnxruntime-web](https://onnxruntime.ai/docs/tutorials/web/), on WebGPU or WebAssembly. Photos never leave the device.
+A browser demo of [imgrectifier](https://github.com/pstwh/imgrectifier), the Python library that flattens photos of
+documents. It runs the same models with [onnxruntime-web](https://onnxruntime.ai/docs/tutorials/web/), on WebGPU or
+WebAssembly, and photos never leave the device.
+
+The demo is for trying it out. The Python library is much faster: about 1.8 s per photo on a CPU and 0.4 s on a GPU, against
+4 to 8 s here on WebAssembly. It also has the text straightening and color correction steps the browser skips.
 
 Demo: https://pstwh.github.io/imgrectifier-web/
 
