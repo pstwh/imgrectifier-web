@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>imgrectifier - flatten document photos in your browser</title>
+  <meta name="description" content="Turn a photo of a curled, folded or tilted document into a flat scan. Runs on your device with onnxruntime-web; photos are never uploaded.">
+  <meta name="theme-color" content="#e3e7e9">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/styles.css">
+  <script src="coi-serviceworker.min.js"></script>
+  <script src="js/app/file-notice.js" defer></script>
+  <script type="module" src="js/app/main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#bench">Skip to the workbench</a>
+  <header class="masthead">
+    <a class="brand" href="./" aria-label="imgrectifier home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M6 7c6-3 14 3 20 0v18c-6 3-14-3-20 0z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M6 16c6-3 14 3 20 0M16 5.6v20.8" fill="none" stroke="#c2185b" stroke-width="1.6"/>
+      </svg>
+      <span>imgrectifier</span>
+    </a>
+    <div class="engine" role="status" aria-live="polite">
+      <span class="engine-dot" data-state="loading"></span>
+      <span id="engine-label">Starting the engine</span>
+    </div>
+    <a class="masthead-link" href="https://github.com/pstwh/imgrectifier">Python library</a>
+    <a class="masthead-link" href="https://github.com/pstwh/imgrectifier-web">Source</a>
+  </header>
+
+  <main>
+    <section class="intro">
+      <h1>Flatten a photo of a document into a clean scan.</h1>
+      <p>Curls, folds and tilted angles are straightened on this device. Your photos are never uploaded.</p>
+    </section>
+
+    <section id="bench" class="bench" aria-label="Workbench">
+      <div class="pane pane-photo">
+        <div class="pane-head">
+          <h2>Photo</h2>
+          <label class="switch" id="mesh-switch" hidden>
+            <input type="checkbox" id="show-mesh" checked>
+            <span>Show detected mesh</span>
+          </label>
+        </div>
+        <div class="stage" id="photo-stage">
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-describedby="drop-hint">
+            <span class="crop-mark crop-mark-tl" aria-hidden="true"></span>
+            <span class="crop-mark crop-mark-tr" aria-hidden="true"></span>
+            <span class="crop-mark crop-mark-bl" aria-hidden="true"></span>
+            <span class="crop-mark crop-mark-br" aria-hidden="true"></span>
+            <p class="dropzone-title">Drop a photo of a page</p>
+            <p class="dropzone-hint" id="drop-hint">or paste it with Ctrl+V</p>
+            <div class="dropzone-actions">
+              <button type="button" class="button button-primary" id="choose">Choose photo</button>
+              <button type="button" class="button" id="camera">Take photo</button>
+            </div>
+          </div>
+          <figure class="photo-frame" id="photo-frame" hidden>
+            <img id="photo" alt="The photo you chose">
+            <canvas id="mesh" aria-hidden="true"></canvas>
+          </figure>
+        </div>
+        <input type="file" id="file-input" accept="image/*" hidden>
+        <input type="file" id="camera-input" accept="image/*" capture="environment" hidden>
+      </div>
+
+      <div class="pane pane-result">
+        <div class="pane-head">
+          <h2>Flattened</h2>
+          <p class="result-meta" id="result-meta"></p>
+        </div>
+        <div class="stage stage-result" id="result-stage">
+          <div class="placeholder" id="placeholder">
+            <p>The flattened page appears here.</p>
+          </div>
+          <ol class="steps" id="steps" hidden>
+            <li data-stage="locate">Find the page</li>
+            <li data-stage="mesh">Fit the mesh</li>
+            <li data-stage="refine">Refine the mesh</li>
+            <li data-stage="unwarp">Flatten</li>
+            <li data-stage="orient">Turn it upright</li>
+          </ol>
+          <img id="result" alt="The flattened page" hidden>
+          <p class="error" id="error" role="alert" hidden></p>
+        </div>
+        <div class="result-actions">
+          <button type="button" class="button button-primary" id="download-jpeg" disabled>Download JPEG</button>
+          <button type="button" class="button" id="download-png" disabled>Download PNG</button>
+          <button type="button" class="button button-quiet" id="again" disabled>Flatten again</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="models" id="models" aria-live="polite" hidden>
+      <div class="models-text">
+        <p id="models-title">Downloading the models</p>
+        <p class="models-detail" id="models-detail"></p>
+      </div>
+      <progress id="models-progress" max="1" value="0"></progress>
+    </section>
+
+    <section class="controls" aria-label="Options">
+      <fieldset class="options">
+        <legend>Options</legend>
+        <label class="field">
+          <span>Output size</span>
+          <select id="output-size"></select>
+        </label>
+        <label class="field">
+          <span>Precision</span>
+          <select id="precision">
+            <option value="best">Best, checks 4 rotations</option>
+            <option value="fast">Faster, single pass</option>
+          </select>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="refine" checked>
+          <span>Refine the mesh</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="orientation" checked>
+          <span>Turn the page upright</span>
+        </label>
+        <label class="field">
+          <span>Run on</span>
+          <select id="engine">
+            <option value="auto">Best available</option>
+            <option value="webgpu">WebGPU</option>
+            <option value="wasm">WebAssembly</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <div class="samples">
+        <h2>Try a sample</h2>
+        <div class="sample-list">
+          <button type="button" class="sample" data-src="assets/samples/id-card.jpg" data-name="id-card.jpg">
+            <img src="assets/samples/id-card-thumb.jpg" alt="" width="96" height="96" loading="lazy">
+            <span>ID card</span>
+          </button>
+          <button type="button" class="sample" data-src="assets/samples/recipe.jpg" data-name="recipe.jpg">
+            <img src="assets/samples/recipe-thumb.jpg" alt="" width="96" height="96" loading="lazy">
+            <span>Recipe card</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="history" id="history" hidden>
+      <h2>This session</h2>
+      <ul class="history-list" id="history-list"></ul>
+    </section>
+  </main>
+
+  <footer class="colophon">
+    <p>Models <span id="model-version">0.0.1</span> from <a href="https://github.com/pstwh/imgrectifier">imgrectifier</a>, downloaded once and kept in your browser cache. Running in the browser skips the text straightening step of the Python library.</p>
+    <p>Use it from Python: <code>pip install "imgrectifier[cpu]"</code></p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "imgrectifier-web",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Flatten photos of documents in the browser with onnxruntime-web",
+  "type": "module",
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "parity": "node tools/parity.mjs"
+  },
+  "devDependencies": {
+    "onnxruntime-node": "1.31.1"
+  }
+}
