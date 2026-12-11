@@ -10,7 +10,7 @@ import { Rectifier } from '../js/pipeline/rectifier.js';
 const { values } = parseArgs({
   options: {
     reference: { type: 'string' },
-    models: { type: 'string', default: '../imgrectifier/src/imgrectifier/models' },
+    models: { type: 'string', default: 'models' },
     ep: { type: 'string', default: 'cpu' },
   },
 });

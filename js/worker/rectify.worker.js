@@ -68,8 +68,7 @@ async function openStore(urls, onProgress) {
       failures.push(error.message);
     }
   }
-  const local = urls.length > 1 ? ' Serve the page with "npm start" in the project folder to use the local models.' : '';
-  throw new Error(`The models were not found. ${failures.join(' ')}${local}`);
+  throw new Error(`The models were not found. ${failures.join(' ')} Run "npm run models" in the project folder to download them.`);
 }
 
 async function setup({ engine, modelsUrls }) {

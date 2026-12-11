@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 const { values } = parseArgs({
   options: {
     port: { type: 'string', default: '8080' },
-    models: { type: 'string', default: '../imgrectifier/src/imgrectifier/models' },
+    models: { type: 'string', default: 'models' },
   },
 });
 

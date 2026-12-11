@@ -4,13 +4,15 @@ A browser demo of [imgrectifier](https://github.com/pstwh/imgrectifier), the Pyt
 documents. It runs the same models with [onnxruntime-web](https://onnxruntime.ai/docs/tutorials/web/), on WebGPU or
 WebAssembly, and photos never leave the device.
 
-The demo is for trying it out. The Python library is much faster: about 1.8 s per photo on a CPU and 0.4 s on a GPU, against
-4 to 8 s here on WebAssembly. It also has the text straightening and color correction steps the browser skips.
+The demo is for trying it out. The Python library is much faster and already has newer models: version 0.2.0 takes about 0.6 s
+per photo on a CPU, against 4 to 8 s here on WebAssembly. It also has the text straightening and color correction steps the
+browser skips.
 
 Demo: https://pstwh.github.io/imgrectifier-web/
 
-This is version 0.0.1, the first release. The plan is to keep improving the models and the pipeline release after release,
-chasing a flawless result on every photo, while it keeps running well on a plain CPU.
+This is version 0.1.0 and runs the models of imgrectifier 0.1.0, downloaded from its GitHub release. The plan is to keep
+improving the models and the pipeline release after release, chasing a flawless result on every photo, while it keeps running
+well on a plain CPU.
 
 | ID card | Recipe card |
 |---|---|
@@ -27,8 +29,11 @@ chasing a flawless result on every photo, while it keeps running well on a plain
 
 ```bash
 npm install
+npm run models
 npm start
 ```
+
+`npm run models` downloads the models of the release set in `js/config.js` into `models/` and checks them against their sha256.
 
 Open the printed address. Opening `index.html` straight from the disk does not work, because browsers do not run modules and
 workers from files.
