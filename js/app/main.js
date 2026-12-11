@@ -3,7 +3,7 @@ import { EngineClient } from './engine-client.js';
 import { UnreadableImageError, encodeResult, readPhoto, stemOf } from './intake.js';
 import { animateMesh, drawMesh, meshPaths } from './overlay.js';
 
-const STAGES = ['locate', 'mesh', 'refine', 'unwarp', 'orient'];
+const STAGES = ['locate', 'refine', 'physics', 'unwarp', 'orient'];
 const ENGINE_NAMES = { webgpu: 'WebGPU', wasm: 'WebAssembly' };
 const PREFERENCES_KEY = 'imgrectifier-preferences';
 const FRAME_PADDING = 32;
@@ -176,7 +176,11 @@ async function rectify() {
   setBusy(true);
   clearResult();
   const chosen = options();
-  const skipped = [...(chosen.refine ? [] : ['refine']), ...(chosen.orientation ? [] : ['orient'])];
+  const skipped = [
+    ...(chosen.refine ? [] : ['refine', 'physics']),
+    ...(chosen.refine && chosen.fast ? ['physics'] : []),
+    ...(chosen.orientation ? [] : ['orient']),
+  ];
   setSteps('locate', skipped);
   try {
     const output = await state.engine.rectify(photo, chosen, (stage) => setSteps(stage, skipped));

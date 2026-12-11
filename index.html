@@ -79,8 +79,8 @@
           </div>
           <ol class="steps" id="steps" hidden>
             <li data-stage="locate">Find the page</li>
-            <li data-stage="mesh">Fit the mesh</li>
             <li data-stage="refine">Refine the mesh</li>
+            <li data-stage="physics">Straighten surface</li>
             <li data-stage="unwarp">Flatten</li>
             <li data-stage="orient">Turn it upright</li>
           </ol>
@@ -113,8 +113,8 @@
         <label class="field">
           <span>Precision</span>
           <select id="precision">
-            <option value="best">Best, checks 4 rotations</option>
-            <option value="fast">Faster, single pass</option>
+            <option value="best">Best, with physics solver</option>
+            <option value="fast">Faster, lighter refinement</option>
           </select>
         </label>
         <label class="check">
@@ -157,7 +157,7 @@
   </main>
 
   <footer class="colophon">
-    <p>Models <span id="model-version">0.0.1</span> from <a href="https://github.com/pstwh/imgrectifier">imgrectifier</a>, downloaded once and kept in your browser cache. Running in the browser skips the text straightening step of the Python library.</p>
+    <p>Models <span id="model-version">0.2.0</span> from <a href="https://github.com/pstwh/imgrectifier">imgrectifier</a>, downloaded once and kept in your browser cache. Running in the browser skips the text straightening step of the Python library.</p>
     <p>Use it from Python: <code>pip install "imgrectifier[cpu]"</code></p>
   </footer>
 </body>

@@ -4,13 +4,12 @@ A browser demo of [imgrectifier](https://github.com/pstwh/imgrectifier), the Pyt
 documents. It runs the same models with [onnxruntime-web](https://onnxruntime.ai/docs/tutorials/web/), on WebGPU or
 WebAssembly, and photos never leave the device.
 
-The demo is for trying it out. The Python library is much faster and already has newer models: version 0.2.0 takes about 0.6 s
-per photo on a CPU, against 4 to 8 s here on WebAssembly. It also has the text straightening and color correction steps the
-browser skips.
+The demo is for trying it out. The Python library is faster, about 0.6 s per photo on a CPU against about 2 s here on
+WebAssembly, and it also has the text straightening and color correction steps the browser skips.
 
 Demo: https://pstwh.github.io/imgrectifier-web/
 
-This is version 0.1.0 and runs the models of imgrectifier 0.1.0, downloaded from its GitHub release. The plan is to keep
+This is version 0.2.0 and runs the models of imgrectifier 0.2.0, downloaded from its GitHub release. The plan is to keep
 improving the models and the pipeline release after release, chasing a flawless result on every photo, while it keeps running
 well on a plain CPU.
 
@@ -22,8 +21,8 @@ well on a plain CPU.
 
 | runs on | per photo |
 |---|---|
-| WebGPU (RTX 3090) | 1 - 2 s |
-| WebAssembly (Ryzen 9 5950X) | 4 - 8 s, or about 3 s with "Faster" |
+| WebGPU (RTX 3090) | about 1 s |
+| WebAssembly (Ryzen 9 5950X) | about 2 s, or about 1 s with "Faster" |
 
 ## Run locally
 

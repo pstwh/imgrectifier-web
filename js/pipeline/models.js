@@ -11,5 +11,5 @@ export function modelFiles(config) {
   return files;
 }
 
-export const ESSENTIAL_MODELS = ['localizer', 'rectifier', 'member0', 'fallback', 'refiner0', 'refiner1', 'orientation'];
-export const ON_DEMAND_MODELS = ['fallback_middle', 'elongated', 'global'];
+export const ESSENTIAL_MODELS = ['stage1', 'refiner0', 'physnet', 'orientation'];
+export const ON_DEMAND_MODELS = [];

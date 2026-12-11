@@ -1,7 +1,8 @@
 export const MEAN = [0.485, 0.456, 0.406];
 export const STD = [0.229, 0.224, 0.225];
 const UNIT = Math.fround(1 / 255);
-const BYTE_TO_UNIT = Float32Array.from({ length: 256 }, (_, value) => value * UNIT);
+export const BYTE_TO_UNIT = Float32Array.from({ length: 256 }, (_, value) => value / 255);
+const BYTE_TIMES_UNIT = Float32Array.from({ length: 256 }, (_, value) => value * UNIT);
 
 export function isByteImage(image) {
   return image.data instanceof Uint8Array || image.data instanceof Uint8ClampedArray;
@@ -22,20 +23,41 @@ export function toRGBA(image) {
   const rgba = new Uint8ClampedArray(width * height * 4);
   const unit = !isByteImage(image);
   for (let source = 0, target = 0; source < data.length; source += 3, target += 4) {
-    for (let channel = 0; channel < 3; channel += 1) {
-      const value = data[source + channel];
-      rgba[target + channel] = unit ? Math.floor(Math.min(Math.max(value, 0), 1) * 255) : value;
+    if (unit) {
+      rgba[target] = Math.floor(Math.min(Math.max(data[source], 0), 1) * 255);
+      rgba[target + 1] = Math.floor(Math.min(Math.max(data[source + 1], 0), 1) * 255);
+      rgba[target + 2] = Math.floor(Math.min(Math.max(data[source + 2], 0), 1) * 255);
+    } else {
+      rgba[target] = data[source];
+      rgba[target + 1] = data[source + 1];
+      rgba[target + 2] = data[source + 2];
     }
     rgba[target + 3] = 255;
   }
   return rgba;
 }
 
-export function alignTap(position, size) {
-  let index = Math.trunc(position);
-  if (index < 0) index = 0;
-  if (index > size - 1) index = size - 1;
-  return [index, index < size - 1 ? index + 1 : index, position - index];
+export function rgbToGray(image) {
+  const { width, height, data } = image;
+  const count = width * height;
+  const gray = new Uint8Array(count);
+  for (let i = 0, p = 0; i < count; i += 1, p += 3) {
+    gray[i] = (data[p] * 9798 + data[p + 1] * 19235 + data[p + 2] * 3735 + 16384) >> 15;
+  }
+  return gray;
+}
+
+export function rgbToNchwUnit(image) {
+  const { width, height, data } = image;
+  const plane = width * height;
+  const out = new Float32Array(3 * plane);
+  const plane2 = 2 * plane;
+  for (let i = 0, p = 0; i < plane; i += 1, p += 3) {
+    out[i] = BYTE_TO_UNIT[data[p]];
+    out[plane + i] = BYTE_TO_UNIT[data[p + 1]];
+    out[plane2 + i] = BYTE_TO_UNIT[data[p + 2]];
+  }
+  return out;
 }
 
 function alignedTaps(count, scale, size, offset, limit) {
@@ -57,8 +79,8 @@ function alignedTaps(count, scale, size, offset, limit) {
 
 export function modelInput(image, box = null, size = 448) {
   const { width, height } = image;
-  const pixels = isByteImage(image) ? null : image.data;
-  const bytes = pixels ? null : image.data;
+  const bytes = isByteImage(image) ? image.data : null;
+  const pixels = bytes ? null : image.data;
   const [x0, y0, x1, y1] = box ?? [0, 0, width - 1, height - 1];
   const regionW = x1 - x0 + 1;
   const regionH = y1 - y0 + 1;
@@ -84,10 +106,10 @@ export function modelInput(image, box = null, size = 448) {
         let c;
         let d;
         if (bytes) {
-          a = BYTE_TO_UNIT[bytes[top + left + channel]];
-          b = BYTE_TO_UNIT[bytes[top + right + channel]];
-          c = BYTE_TO_UNIT[bytes[bottom + left + channel]];
-          d = BYTE_TO_UNIT[bytes[bottom + right + channel]];
+          a = BYTE_TIMES_UNIT[bytes[top + left + channel]];
+          b = BYTE_TIMES_UNIT[bytes[top + right + channel]];
+          c = BYTE_TIMES_UNIT[bytes[bottom + left + channel]];
+          d = BYTE_TIMES_UNIT[bytes[bottom + right + channel]];
         } else {
           a = pixels[top + left + channel];
           b = pixels[top + right + channel];
@@ -104,9 +126,8 @@ export function modelInput(image, box = null, size = 448) {
   return output;
 }
 
-export function warp(image, field, outH, outW) {
+export function unwarpBytes(image, field, outH, outW, fill = 255) {
   const { width, height, data } = image;
-  const lookup = isByteImage(image) ? BYTE_TO_UNIT : null;
   const flowH = field.height;
   const flowW = field.width;
   const fieldData = field.data;
@@ -115,7 +136,7 @@ export function warp(image, field, outH, outW) {
   const scaleX = outW > 1 ? Math.fround((flowW - 1) / (outW - 1)) : 0;
   const columns = alignedTaps(outW, scaleX, flowW, 0, flowW);
   const rows = alignedTaps(outH, scaleY, flowH, 0, flowH);
-  const rgb = new Float32Array(outH * outW * 3);
+  const rgb = new Uint8Array(outH * outW * 3);
   const inside = new Uint8Array(outH * outW);
   const maxX = width - 1;
   const maxY = height - 1;
@@ -123,323 +144,335 @@ export function warp(image, field, outH, outW) {
     const top = rows.lower[i] * flowW;
     const bottom = rows.upper[i] * flowW;
     const wy = rows.fraction[i];
+    const iwy = 1 - wy;
+    const rowOut = i * outW;
     for (let j = 0; j < outW; j += 1) {
       const wx = columns.fraction[j];
+      const iwx = 1 - wx;
       const a = top + columns.lower[j];
       const b = top + columns.upper[j];
       const c = bottom + columns.lower[j];
       const d = bottom + columns.upper[j];
-      let u = (1 - wy) * ((1 - wx) * fieldData[a] + wx * fieldData[b]) + wy * ((1 - wx) * fieldData[c] + wx * fieldData[d]);
-      let v = (1 - wy) * ((1 - wx) * fieldData[offsetY + a] + wx * fieldData[offsetY + b])
-        + wy * ((1 - wx) * fieldData[offsetY + c] + wx * fieldData[offsetY + d]);
-      const pixel = i * outW + j;
-      inside[pixel] = u >= 0 && u <= 1 && v >= 0 && v <= 1 ? 1 : 0;
-      u = u < 0 ? 0 : (u > 1 ? 1 : u);
-      v = v < 0 ? 0 : (v > 1 ? 1 : v);
-      const px = u * maxX;
-      const py = v * maxY;
-      const x0 = Math.min(Math.trunc(px), maxX);
-      const y0 = Math.min(Math.trunc(py), maxY);
-      const x1 = x0 < maxX ? x0 + 1 : x0;
-      const y1 = y0 < maxY ? y0 + 1 : y0;
-      const tx = px - x0;
-      const ty = py - y0;
-      const p00 = (y0 * width + x0) * 3;
-      const p01 = (y0 * width + x1) * 3;
-      const p10 = (y1 * width + x0) * 3;
-      const p11 = (y1 * width + x1) * 3;
+      const u = iwy * (iwx * fieldData[a] + wx * fieldData[b]) + wy * (iwx * fieldData[c] + wx * fieldData[d]);
+      const v = iwy * (iwx * fieldData[offsetY + a] + wx * fieldData[offsetY + b])
+        + wy * (iwx * fieldData[offsetY + c] + wx * fieldData[offsetY + d]);
+      const pixel = rowOut + j;
       const target = pixel * 3;
-      for (let channel = 0; channel < 3; channel += 1) {
-        const a = lookup ? lookup[data[p00 + channel]] : data[p00 + channel];
-        const b = lookup ? lookup[data[p01 + channel]] : data[p01 + channel];
-        const c = lookup ? lookup[data[p10 + channel]] : data[p10 + channel];
-        const d = lookup ? lookup[data[p11 + channel]] : data[p11 + channel];
-        const upper = (1 - tx) * a + tx * b;
-        const lower = (1 - tx) * c + tx * d;
-        rgb[target + channel] = (1 - ty) * upper + ty * lower;
+      if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
+        inside[pixel] = 1;
+        const px = u * maxX;
+        const py = v * maxY;
+        const x0 = px >= maxX ? maxX : Math.trunc(px);
+        const y0 = py >= maxY ? maxY : Math.trunc(py);
+        const x1 = x0 < maxX ? x0 + 1 : x0;
+        const y1 = y0 < maxY ? y0 + 1 : y0;
+        const tx = px - x0;
+        const ty = py - y0;
+        const itx = 1 - tx;
+        const ity = 1 - ty;
+        const p00 = (y0 * width + x0) * 3;
+        const p01 = (y0 * width + x1) * 3;
+        const p10 = (y1 * width + x0) * 3;
+        const p11 = (y1 * width + x1) * 3;
+        const r = ity * (itx * data[p00] + tx * data[p01]) + ty * (itx * data[p10] + tx * data[p11]);
+        const g = ity * (itx * data[p00 + 1] + tx * data[p01 + 1]) + ty * (itx * data[p10 + 1] + tx * data[p11 + 1]);
+        const bl = ity * (itx * data[p00 + 2] + tx * data[p01 + 2]) + ty * (itx * data[p10 + 2] + tx * data[p11 + 2]);
+        rgb[target] = r >= 254.5 ? 255 : (r <= 0 ? 0 : Math.trunc(r + 0.5));
+        rgb[target + 1] = g >= 254.5 ? 255 : (g <= 0 ? 0 : Math.trunc(g + 0.5));
+        rgb[target + 2] = bl >= 254.5 ? 255 : (bl <= 0 ? 0 : Math.trunc(bl + 0.5));
+      } else {
+        inside[pixel] = 0;
+        rgb[target] = fill;
+        rgb[target + 1] = fill;
+        rgb[target + 2] = fill;
       }
-    }
-  }
-  return { rgb, inside };
-}
-
-export function unwarp(image, field, outH, outW) {
-  const { rgb, inside } = warp(image, field, outH, outW);
-  for (let pixel = 0; pixel < inside.length; pixel += 1) {
-    if (!inside[pixel]) {
-      rgb[pixel * 3] = 1;
-      rgb[pixel * 3 + 1] = 1;
-      rgb[pixel * 3 + 2] = 1;
     }
   }
   return { image: { width: outW, height: outH, data: rgb }, inside };
 }
 
-export function roundHalfEven(value) {
-  const floor = Math.floor(value);
-  const difference = value - floor;
-  if (difference > 0.5) return floor + 1;
-  if (difference < 0.5) return floor;
-  return floor % 2 === 0 ? floor : floor + 1;
-}
-
-function areaTable(sourceSize, targetSize, scale) {
-  const sources = [];
-  const targets = [];
-  const weights = [];
-  const push = (target, source, weight) => {
-    targets.push(target);
-    sources.push(source);
-    weights.push(Math.fround(weight));
-  };
-  for (let target = 0; target < targetSize; target += 1) {
-    const start = target * scale;
-    const end = start + scale;
-    const cell = Math.min(scale, sourceSize - start);
-    let first = Math.ceil(start);
-    let last = Math.floor(end);
-    last = Math.min(last, sourceSize - 1);
-    first = Math.min(first, last);
-    if (first - start > 1e-3) push(target, first - 1, (first - start) / cell);
-    for (let source = first; source < last; source += 1) push(target, source, 1 / cell);
-    if (end - last > 1e-3) push(target, last, Math.min(Math.min(end - last, 1), cell) / cell);
-  }
-  return { length: sources.length, sources: Int32Array.from(sources), targets: Int32Array.from(targets), weights: Float32Array.from(weights) };
-}
-
-function shrinkArea(image, targetW, targetH) {
+export function warpGray(image, field, outH, outW) {
   const { width, height, data } = image;
-  const fround = Math.fround;
-  const columns = areaTable(width, targetW, 1 / (targetW / width));
-  const rows = areaTable(height, targetH, 1 / (targetH / height));
-  const rowLength = targetW * 3;
-  const buffer = new Float32Array(rowLength);
-  const sums = new Float32Array(rowLength);
-  const output = new Uint8Array(targetH * rowLength);
-  const flush = (target) => {
-    const base = target * rowLength;
-    for (let index = 0; index < rowLength; index += 1) {
-      const value = roundHalfEven(sums[index]);
-      output[base + index] = value < 0 ? 0 : (value > 255 ? 255 : value);
-    }
-  };
-  let previous = rows.targets[0];
-  for (let entry = 0; entry < rows.length; entry += 1) {
-    const beta = rows.weights[entry];
-    const target = rows.targets[entry];
-    const row = rows.sources[entry] * width * 3;
-    buffer.fill(0);
-    for (let tap = 0; tap < columns.length; tap += 1) {
-      const source = row + columns.sources[tap] * 3;
-      const destination = columns.targets[tap] * 3;
-      const alpha = columns.weights[tap];
-      buffer[destination] = fround(buffer[destination] + fround(data[source] * alpha));
-      buffer[destination + 1] = fround(buffer[destination + 1] + fround(data[source + 1] * alpha));
-      buffer[destination + 2] = fround(buffer[destination + 2] + fround(data[source + 2] * alpha));
-    }
-    if (target !== previous) {
-      flush(previous);
-      for (let index = 0; index < rowLength; index += 1) sums[index] = fround(beta * buffer[index]);
-      previous = target;
-    } else {
-      for (let index = 0; index < rowLength; index += 1) sums[index] = fround(sums[index] + fround(beta * buffer[index]));
+  const flowH = field.height;
+  const flowW = field.width;
+  const fieldData = field.data;
+  const offsetY = flowH * flowW;
+  const scaleY = outH > 1 ? Math.fround((flowH - 1) / (outH - 1)) : 0;
+  const scaleX = outW > 1 ? Math.fround((flowW - 1) / (outW - 1)) : 0;
+  const columns = alignedTaps(outW, scaleX, flowW, 0, flowW);
+  const rows = alignedTaps(outH, scaleY, flowH, 0, flowH);
+  const gray = new Uint8Array(outH * outW);
+  const maxX = width - 1;
+  const maxY = height - 1;
+  for (let i = 0; i < outH; i += 1) {
+    const top = rows.lower[i] * flowW;
+    const bottom = rows.upper[i] * flowW;
+    const wy = rows.fraction[i];
+    const iwy = 1 - wy;
+    const rowOut = i * outW;
+    for (let j = 0; j < outW; j += 1) {
+      const wx = columns.fraction[j];
+      const iwx = 1 - wx;
+      const a = top + columns.lower[j];
+      const b = top + columns.upper[j];
+      const c = bottom + columns.lower[j];
+      const d = bottom + columns.upper[j];
+      let u = iwy * (iwx * fieldData[a] + wx * fieldData[b]) + wy * (iwx * fieldData[c] + wx * fieldData[d]);
+      let v = iwy * (iwx * fieldData[offsetY + a] + wx * fieldData[offsetY + b])
+        + wy * (iwx * fieldData[offsetY + c] + wx * fieldData[offsetY + d]);
+      u = u < 0 ? 0 : (u > 1 ? 1 : u);
+      v = v < 0 ? 0 : (v > 1 ? 1 : v);
+      const px = u * maxX;
+      const py = v * maxY;
+      const x0 = px >= maxX ? maxX : Math.trunc(px);
+      const y0 = py >= maxY ? maxY : Math.trunc(py);
+      const x1 = x0 < maxX ? x0 + 1 : x0;
+      const y1 = y0 < maxY ? y0 + 1 : y0;
+      const tx = px - x0;
+      const ty = py - y0;
+      const itx = 1 - tx;
+      const ity = 1 - ty;
+      const p00 = (y0 * width + x0) * 3;
+      const p01 = (y0 * width + x1) * 3;
+      const p10 = (y1 * width + x0) * 3;
+      const p11 = (y1 * width + x1) * 3;
+      const r = Math.trunc(ity * (itx * data[p00] + tx * data[p01]) + ty * (itx * data[p10] + tx * data[p11]));
+      const g = Math.trunc(ity * (itx * data[p00 + 1] + tx * data[p01 + 1]) + ty * (itx * data[p10 + 1] + tx * data[p11 + 1]));
+      const bl = Math.trunc(ity * (itx * data[p00 + 2] + tx * data[p01 + 2]) + ty * (itx * data[p10 + 2] + tx * data[p11 + 2]));
+      gray[rowOut + j] = (r * 9798 + g * 19235 + bl * 3735 + 16384) >> 15;
     }
   }
-  flush(previous);
-  return { width: targetW, height: targetH, data: output };
+  return gray;
 }
 
-function shrinkBlocks(image, targetW, targetH, blockW, blockH) {
-  const { width, data } = image;
-  const rowLength = targetW * 3;
-  const output = new Uint8Array(targetH * rowLength);
-  const inverse = Math.fround(1 / (blockW * blockH));
-  const halves = blockW === 2 && blockH === 2;
-  for (let y = 0; y < targetH; y += 1) {
-    for (let x = 0; x < targetW; x += 1) {
-      for (let channel = 0; channel < 3; channel += 1) {
-        let sum = 0;
-        for (let dy = 0; dy < blockH; dy += 1) {
-          const row = (y * blockH + dy) * width;
-          for (let dx = 0; dx < blockW; dx += 1) sum += data[(row + x * blockW + dx) * 3 + channel];
+export function resizeRgb(image, outH, outW, area = true) {
+  const { width: inW, height: inH, data } = image;
+  if (inH === outH && inW === outW) return { width: outW, height: outH, data: data.slice() };
+  const out = new Uint8Array(outH * outW * 3);
+  const scaleY = inH / outH;
+  const scaleX = inW / outW;
+  if (area && (inH > outH || inW > outW)) {
+    const tapStart = new Int32Array(outW + 1);
+    const tapX = [];
+    const tapW = [];
+    for (let dx = 0; dx < outW; dx += 1) {
+      const sx0 = dx * scaleX;
+      const sx1 = (dx + 1) * scaleX;
+      const ix0 = Math.max(0, Math.floor(sx0));
+      const ix1 = Math.min(inW, Math.ceil(sx1));
+      tapStart[dx] = tapX.length;
+      for (let x = ix0; x < ix1; x += 1) {
+        const wx = Math.min(x + 1, sx1) - Math.max(x, sx0);
+        if (wx <= 0) continue;
+        tapX.push(x * 3);
+        tapW.push(wx);
+      }
+    }
+    tapStart[outW] = tapX.length;
+    const offsets = Int32Array.from(tapX);
+    const weights = Float64Array.from(tapW);
+    const acc = new Float64Array(outW * 3);
+    const wsum = new Float64Array(outW);
+    for (let dy = 0; dy < outH; dy += 1) {
+      const sy0 = dy * scaleY;
+      const sy1 = (dy + 1) * scaleY;
+      const iy0 = Math.max(0, Math.floor(sy0));
+      const iy1 = Math.min(inH, Math.ceil(sy1));
+      acc.fill(0);
+      wsum.fill(0);
+      for (let y = iy0; y < iy1; y += 1) {
+        const wy = Math.min(y + 1, sy1) - Math.max(y, sy0);
+        if (wy <= 0) continue;
+        const inRow = y * inW * 3;
+        for (let dx = 0; dx < outW; dx += 1) {
+          const base = dx * 3;
+          let r = acc[base];
+          let g = acc[base + 1];
+          let b = acc[base + 2];
+          let total = wsum[dx];
+          for (let tap = tapStart[dx]; tap < tapStart[dx + 1]; tap += 1) {
+            const w = weights[tap] * wy;
+            const p = inRow + offsets[tap];
+            total += w;
+            r += w * data[p];
+            g += w * data[p + 1];
+            b += w * data[p + 2];
+          }
+          acc[base] = r;
+          acc[base + 1] = g;
+          acc[base + 2] = b;
+          wsum[dx] = total;
         }
-        const value = halves ? (sum + 2) >> 2 : roundHalfEven(Math.fround(sum * inverse));
-        output[y * rowLength + x * 3 + channel] = value > 255 ? 255 : value;
+      }
+      const outRow = dy * outW * 3;
+      for (let dx = 0; dx < outW; dx += 1) {
+        const inv = wsum[dx] > 0 ? 1 / wsum[dx] : 0;
+        const base = dx * 3;
+        for (let c = 0; c < 3; c += 1) {
+          const v = Math.trunc(acc[base + c] * inv + 0.5);
+          out[outRow + base + c] = v < 0 ? 0 : (v > 255 ? 255 : v);
+        }
+      }
+    }
+    return { width: outW, height: outH, data: out };
+  }
+  const colX0 = new Int32Array(outW);
+  const colX1 = new Int32Array(outW);
+  const colW = new Float64Array(outW);
+  for (let dx = 0; dx < outW; dx += 1) {
+    const fx = (dx + 0.5) * scaleX - 0.5;
+    const x0 = Math.floor(fx);
+    colW[dx] = fx - x0;
+    colX0[dx] = x0 < 0 ? 0 : (x0 >= inW ? inW - 1 : x0);
+    colX1[dx] = x0 + 1 < 0 ? 0 : (x0 + 1 >= inW ? inW - 1 : x0 + 1);
+  }
+  for (let dy = 0; dy < outH; dy += 1) {
+    const fy = (dy + 0.5) * scaleY - 0.5;
+    let y0 = Math.floor(fy);
+    const wy = fy - y0;
+    let y1 = y0 + 1;
+    y0 = y0 < 0 ? 0 : (y0 >= inH ? inH - 1 : y0);
+    y1 = y1 < 0 ? 0 : (y1 >= inH ? inH - 1 : y1);
+    const r0 = y0 * inW * 3;
+    const r1 = y1 * inW * 3;
+    const outRow = dy * outW * 3;
+    for (let dx = 0; dx < outW; dx += 1) {
+      const wx = colW[dx];
+      const p00 = r0 + colX0[dx] * 3;
+      const p01 = r0 + colX1[dx] * 3;
+      const p10 = r1 + colX0[dx] * 3;
+      const p11 = r1 + colX1[dx] * 3;
+      for (let c = 0; c < 3; c += 1) {
+        const top = (1 - wx) * data[p00 + c] + wx * data[p01 + c];
+        const bot = (1 - wx) * data[p10 + c] + wx * data[p11 + c];
+        const v = Math.trunc((1 - wy) * top + wy * bot + 0.5);
+        out[outRow + dx * 3 + c] = v < 0 ? 0 : (v > 255 ? 255 : v);
       }
     }
   }
-  return { width: targetW, height: targetH, data: output };
+  return { width: outW, height: outH, data: out };
 }
 
-function zoomAxis(sourceSize, targetSize, clamp) {
-  const inverse = targetSize / sourceSize;
-  const scale = 1 / inverse;
-  const offsets = new Int32Array(targetSize);
-  const first = new Int32Array(targetSize);
-  const second = new Int32Array(targetSize);
-  for (let target = 0; target < targetSize; target += 1) {
-    let source = Math.floor(target * scale);
-    let fraction = Math.fround((target + 1) - (source + 1) * inverse);
-    fraction = fraction <= 0 ? 0 : Math.fround(fraction - Math.floor(fraction));
-    if (clamp && source >= sourceSize - 1) {
-      fraction = 0;
-      source = sourceSize - 1;
+export function resizeFloat2D(src, inH, inW, outH, outW, area = false) {
+  if (inH === outH && inW === outW) return src.slice();
+  const out = new Float32Array(outH * outW);
+  const scaleY = inH / outH;
+  const scaleX = inW / outW;
+  if (area && (inH > outH || inW > outW)) {
+    for (let dy = 0; dy < outH; dy += 1) {
+      const sy0 = dy * scaleY;
+      const sy1 = (dy + 1) * scaleY;
+      const iy0 = Math.max(0, Math.floor(sy0));
+      const iy1 = Math.min(inH, Math.ceil(sy1));
+      const outRow = dy * outW;
+      for (let dx = 0; dx < outW; dx += 1) {
+        const sx0 = dx * scaleX;
+        const sx1 = (dx + 1) * scaleX;
+        const ix0 = Math.max(0, Math.floor(sx0));
+        const ix1 = Math.min(inW, Math.ceil(sx1));
+        let acc = 0;
+        let wsum = 0;
+        for (let y = iy0; y < iy1; y += 1) {
+          const wy = Math.min(y + 1, sy1) - Math.max(y, sy0);
+          if (wy <= 0) continue;
+          const inRow = y * inW;
+          for (let x = ix0; x < ix1; x += 1) {
+            const wx = Math.min(x + 1, sx1) - Math.max(x, sx0);
+            if (wx <= 0) continue;
+            const w = wx * wy;
+            wsum += w;
+            acc += w * src[inRow + x];
+          }
+        }
+        out[outRow + dx] = wsum > 0 ? acc / wsum : 0;
+      }
     }
-    offsets[target] = source;
-    first[target] = roundHalfEven(Math.fround(Math.fround(1 - fraction) * 2048));
-    second[target] = roundHalfEven(Math.fround(fraction * 2048));
+    return out;
   }
-  return { offsets, first, second };
-}
-
-function zoomArea(image, targetW, targetH) {
-  const { width, height, data } = image;
-  const columns = zoomAxis(width, targetW, true);
-  const rows = zoomAxis(height, targetH, false);
-  const rowLength = targetW * 3;
-  const cache = new Map();
-  const horizontal = (sourceRow) => {
-    const clamped = sourceRow < 0 ? 0 : (sourceRow > height - 1 ? height - 1 : sourceRow);
-    if (cache.has(clamped)) return cache.get(clamped);
-    const values = new Int32Array(rowLength);
-    const base = clamped * width * 3;
-    for (let x = 0; x < targetW; x += 1) {
-      const left = base + columns.offsets[x] * 3;
-      const right = base + Math.min(columns.offsets[x] + 1, width - 1) * 3;
-      const a = columns.first[x];
-      const b = columns.second[x];
-      for (let channel = 0; channel < 3; channel += 1) values[x * 3 + channel] = data[left + channel] * a + data[right + channel] * b;
-    }
-    if (cache.size > 2) cache.delete(cache.keys().next().value);
-    cache.set(clamped, values);
-    return values;
-  };
-  const output = new Uint8Array(targetH * rowLength);
-  for (let y = 0; y < targetH; y += 1) {
-    const top = horizontal(rows.offsets[y]);
-    const bottom = horizontal(rows.offsets[y] + 1);
-    const a = rows.first[y];
-    const b = rows.second[y];
-    const base = y * rowLength;
-    for (let index = 0; index < rowLength; index += 1) {
-      const value = ((((top[index] >> 4) * a) >> 16) + (((bottom[index] >> 4) * b) >> 16) + 2) >> 2;
-      output[base + index] = value < 0 ? 0 : (value > 255 ? 255 : value);
-    }
-  }
-  return { width: targetW, height: targetH, data: output };
-}
-
-export function resizeArea(image, targetW, targetH) {
-  const { width, height } = image;
-  if (targetW > width || targetH > height) return zoomArea(image, targetW, targetH);
-  const scaleX = 1 / (targetW / width);
-  const scaleY = 1 / (targetH / height);
-  const blockW = Math.round(scaleX);
-  const blockH = Math.round(scaleY);
-  if (Math.abs(scaleX - blockW) < Number.EPSILON && Math.abs(scaleY - blockH) < Number.EPSILON) {
-    return shrinkBlocks(image, targetW, targetH, blockW, blockH);
-  }
-  return shrinkArea(image, targetW, targetH);
-}
-
-export function remapTaps(width, height, mapX, mapY) {
-  const count = mapX.length;
-  const indices = new Int32Array(count * 4);
-  const weights = new Float32Array(count * 4);
-  const fround = Math.fround;
-  const maxX = width - 1;
-  const maxY = height - 1;
-  const undefinedAt = [];
-  for (let index = 0; index < count; index += 1) {
-    const x = mapX[index];
-    const y = mapY[index];
-    if (Number.isNaN(x) || Number.isNaN(y)) undefinedAt.push(index);
-    let x0 = Math.floor(x);
-    let y0 = Math.floor(y);
-    const fx = fround(x - x0);
-    const fy = fround(y - y0);
-    const gx = fround(1 - fx);
-    const gy = fround(1 - fy);
-    let x1 = x0 + 1;
+  for (let dy = 0; dy < outH; dy += 1) {
+    const fy = (dy + 0.5) * scaleY - 0.5;
+    let y0 = Math.floor(fy);
+    const wy = fy - y0;
     let y1 = y0 + 1;
-    x0 = x0 < 0 ? 0 : (x0 > maxX ? maxX : x0);
-    x1 = x1 < 0 ? 0 : (x1 > maxX ? maxX : x1);
-    y0 = y0 < 0 ? 0 : (y0 > maxY ? maxY : y0);
-    y1 = y1 < 0 ? 0 : (y1 > maxY ? maxY : y1);
-    const base = index * 4;
-    indices[base] = y0 * width + x0;
-    indices[base + 1] = y0 * width + x1;
-    indices[base + 2] = y1 * width + x0;
-    indices[base + 3] = y1 * width + x1;
-    weights[base] = gx * gy;
-    weights[base + 1] = fx * gy;
-    weights[base + 2] = gx * fy;
-    weights[base + 3] = fx * fy;
-  }
-  return { count, indices, weights, undefinedAt };
-}
-
-export function gather(source, taps) {
-  const { count, indices, weights } = taps;
-  const output = new Float32Array(count);
-  const fround = Math.fround;
-  for (let index = 0, base = 0; index < count; index += 1, base += 4) {
-    let value = fround(weights[base] * source[indices[base]]);
-    value = fround(value + fround(weights[base + 1] * source[indices[base + 1]]));
-    value = fround(value + fround(weights[base + 2] * source[indices[base + 2]]));
-    output[index] = fround(value + fround(weights[base + 3] * source[indices[base + 3]]));
-  }
-  for (const index of taps.undefinedAt) output[index] = 0;
-  return output;
-}
-
-export function remapPlanes(planes, width, height, mapX, mapY) {
-  const taps = remapTaps(width, height, mapX, mapY);
-  return planes.map((plane) => gather(plane, taps));
-}
-
-export function remapBytes(image, mapX, mapY) {
-  const { width, height, data } = image;
-  const count = mapX.length;
-  const output = new Uint8Array(count * 3);
-  const fround = Math.fround;
-  const maxX = width - 1;
-  const maxY = height - 1;
-  for (let index = 0; index < count; index += 1) {
-    const x = mapX[index];
-    const y = mapY[index];
-    const x0 = Math.floor(x);
-    const y0 = Math.floor(y);
-    const x1 = x0 + 1;
-    const y1 = y0 + 1;
-    const fx = fround(x - x0);
-    const fy = fround(y - y0);
-    const gx = fround(1 - fx);
-    const gy = fround(1 - fy);
-    const inX0 = x0 >= 0 && x0 <= maxX;
-    const inX1 = x1 >= 0 && x1 <= maxX;
-    const inY0 = y0 >= 0 && y0 <= maxY;
-    const inY1 = y1 >= 0 && y1 <= maxY;
-    const i00 = inX0 && inY0 ? (y0 * width + x0) * 3 : -1;
-    const i01 = inX1 && inY0 ? (y0 * width + x1) * 3 : -1;
-    const i10 = inX0 && inY1 ? (y1 * width + x0) * 3 : -1;
-    const i11 = inX1 && inY1 ? (y1 * width + x1) * 3 : -1;
-    const w00 = fround(gx * gy);
-    const w01 = fround(fx * gy);
-    const w10 = fround(gx * fy);
-    const w11 = fround(fx * fy);
-    const target = index * 3;
-    for (let channel = 0; channel < 3; channel += 1) {
-      let value = 0;
-      if (i00 >= 0) value = fround(value + fround(w00 * data[i00 + channel]));
-      if (i01 >= 0) value = fround(value + fround(w01 * data[i01 + channel]));
-      if (i10 >= 0) value = fround(value + fround(w10 * data[i10 + channel]));
-      if (i11 >= 0) value = fround(value + fround(w11 * data[i11 + channel]));
-      const rounded = roundHalfEven(value);
-      output[target + channel] = rounded < 0 ? 0 : (rounded > 255 ? 255 : rounded);
+    y0 = y0 < 0 ? 0 : (y0 >= inH ? inH - 1 : y0);
+    y1 = y1 < 0 ? 0 : (y1 >= inH ? inH - 1 : y1);
+    const r0 = y0 * inW;
+    const r1 = y1 * inW;
+    const outRow = dy * outW;
+    for (let dx = 0; dx < outW; dx += 1) {
+      const fx = (dx + 0.5) * scaleX - 0.5;
+      let x0 = Math.floor(fx);
+      const wx = fx - x0;
+      let x1 = x0 + 1;
+      x0 = x0 < 0 ? 0 : (x0 >= inW ? inW - 1 : x0);
+      x1 = x1 < 0 ? 0 : (x1 >= inW ? inW - 1 : x1);
+      const top = (1 - wx) * src[r0 + x0] + wx * src[r0 + x1];
+      const bot = (1 - wx) * src[r1 + x0] + wx * src[r1 + x1];
+      out[outRow + dx] = (1 - wy) * top + wy * bot;
     }
   }
-  return output;
+  return out;
+}
+
+export function remapFloat2D(src, sh, sw, mapX, mapY, count) {
+  const out = new Float32Array(count);
+  const maxX = sw - 1;
+  const maxY = sh - 1;
+  for (let i = 0; i < count; i += 1) {
+    const px = mapX[i];
+    const py = mapY[i];
+    let x0;
+    let x1;
+    let tx;
+    if (px <= 0) {
+      x0 = 0;
+      x1 = 0;
+      tx = 0;
+    } else if (px >= maxX) {
+      x0 = maxX;
+      x1 = maxX;
+      tx = 0;
+    } else {
+      x0 = Math.floor(px);
+      x1 = x0 + 1;
+      tx = px - x0;
+    }
+    let y0;
+    let y1;
+    let ty;
+    if (py <= 0) {
+      y0 = 0;
+      y1 = 0;
+      ty = 0;
+    } else if (py >= maxY) {
+      y0 = maxY;
+      y1 = maxY;
+      ty = 0;
+    } else {
+      y0 = Math.floor(py);
+      y1 = y0 + 1;
+      ty = py - y0;
+    }
+    const r0 = y0 * sw;
+    const r1 = y1 * sw;
+    const top = (1 - tx) * src[r0 + x0] + tx * src[r0 + x1];
+    const bot = (1 - tx) * src[r1 + x0] + tx * src[r1 + x1];
+    out[i] = (1 - ty) * top + ty * bot;
+  }
+  return out;
+}
+
+export function cropRgb(image, x0, y0, x1, y1) {
+  const { width, data } = image;
+  const outW = x1 - x0 + 1;
+  const outH = y1 - y0 + 1;
+  const out = new Uint8Array(outH * outW * 3);
+  const rowBytes = outW * 3;
+  for (let y = 0; y < outH; y += 1) {
+    const srcStart = ((y0 + y) * width + x0) * 3;
+    out.set(data.subarray(srcStart, srcStart + rowBytes), y * rowBytes);
+  }
+  return { width: outW, height: outH, data: out };
 }
 
 export function rotateImage(image, quarterTurnsClockwise) {

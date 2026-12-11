@@ -2,8 +2,8 @@ import { modelFiles } from '../pipeline/models.js';
 
 const INPUT_SIZE = 448;
 
-function stack(inputs, channels) {
-  const plane = channels * INPUT_SIZE * INPUT_SIZE;
+function stack(inputs, channels, size = INPUT_SIZE) {
+  const plane = channels * size * size;
   const batch = new Float32Array(inputs.length * plane);
   inputs.forEach((input, index) => batch.set(input, index * plane));
   return batch;
@@ -16,9 +16,10 @@ function chunks(items, size) {
 }
 
 class Runner {
-  constructor(config, { batch = 1 } = {}) {
+  constructor(config, { batch = 1, device = 'wasm' } = {}) {
     this.files = modelFiles(config);
     this.batch = batch;
+    this.device = device;
     this.timings = {};
     this.inFlight = 0;
     this.waitStarted = 0;
@@ -55,44 +56,50 @@ class Runner {
     return timings;
   }
 
-  async images(name, inputs) {
+  async stage1(input, size = INPUT_SIZE) {
+    const outputs = await this.timed('stage1', () => this.execute('stage1', {
+      image: { data: input, dims: [1, 3, size, size] },
+    }));
+    return outputs.mesh.data;
+  }
+
+  async classify(name, inputs, size = INPUT_SIZE) {
     const groups = chunks(inputs, this.batch);
     const outputs = await Promise.all(groups.map((group) => this.timed(name, () => this.execute(name, {
-      image: { data: stack(group, 3), dims: [group.length, 3, INPUT_SIZE, INPUT_SIZE] },
+      image: { data: stack(group, 3, size), dims: [group.length, 3, size, size] },
     }))));
-    return groups.map((group, index) => ({ group, outputs: outputs[index] }));
-  }
-
-  async mesh(name, inputs) {
-    const results = [];
-    for (const { group, outputs } of await this.images(name, inputs)) {
-      const meshes = outputs.mesh?.data;
-      const stride = meshes ? meshes.length / group.length : 0;
-      group.forEach((_, index) => results.push({
-        aspect: outputs.aspect.data[index],
-        mesh: meshes ? meshes.slice(index * stride, (index + 1) * stride) : null,
-      }));
-    }
-    return results;
-  }
-
-  async classify(name, inputs) {
     const rows = [];
-    for (const { group, outputs } of await this.images(name, inputs)) {
-      const logits = Object.values(outputs)[0];
+    groups.forEach((group, groupIndex) => {
+      const logits = Object.values(outputs[groupIndex])[0];
       const classes = logits.dims[1];
       group.forEach((_, index) => rows.push(Array.from(logits.data.subarray(index * classes, (index + 1) * classes))));
-    }
+    });
     return rows;
   }
 
-  async refine(name, rectified, flow) {
+  async refine(name, rectified, flow, viewSize = 512) {
     const outputs = await this.timed(name, () => this.execute(name, {
-      rectified: { data: rectified, dims: [1, 3, INPUT_SIZE, INPUT_SIZE] },
-      flow: { data: flow, dims: [1, 2, INPUT_SIZE, INPUT_SIZE] },
+      rectified: { data: rectified, dims: [1, 3, viewSize, viewSize] },
+      flow: { data: flow, dims: [1, 2, viewSize, viewSize] },
     }));
     const [, channels, height, width] = outputs.residual.dims;
     return { channels, height, width, data: outputs.residual.data };
+  }
+
+  async physnet(rectified, flow, viewSize = 448) {
+    const outputs = await this.timed('physnet', () => this.execute('physnet', {
+      rectified: { data: rectified, dims: [1, 3, viewSize, viewSize] },
+      flow: { data: flow, dims: [1, 2, viewSize, viewSize] },
+    }));
+    return {
+      orient: { data: outputs.orient.data, height: outputs.orient.dims[2], width: outputs.orient.dims[3] },
+      orientV: { data: outputs.orient_v.data, height: outputs.orient_v.dims[2], width: outputs.orient_v.dims[3] },
+      orientConf: { data: outputs.orient_conf.data, height: outputs.orient_conf.dims[2], width: outputs.orient_conf.dims[3] },
+      logStretch: { data: outputs.log_stretch.data, height: outputs.log_stretch.dims[2], width: outputs.log_stretch.dims[3] },
+      crease: { data: outputs.crease.data, height: outputs.crease.dims[2], width: outputs.crease.dims[3] },
+      paperProb: { data: outputs.paper_prob.data, height: outputs.paper_prob.dims[2], width: outputs.paper_prob.dims[3] },
+      occProb: { data: outputs.occ_prob.data, height: outputs.occ_prob.dims[2], width: outputs.occ_prob.dims[3] },
+    };
   }
 }
 
@@ -121,7 +128,8 @@ export class OrtRunner extends Runner {
       const outputs = await session.run(tensors);
       const result = {};
       for (const [key, tensor] of Object.entries(outputs)) {
-        result[key] = { data: Float32Array.from(tensor.data), dims: tensor.dims };
+        const raw = tensor.getData ? await tensor.getData() : tensor.data;
+        result[key] = { data: Float32Array.from(raw), dims: tensor.dims };
         tensor.dispose?.();
       }
       Object.values(tensors).forEach((tensor) => tensor.dispose?.());
@@ -135,112 +143,5 @@ export class OrtRunner extends Runner {
     const sessions = await Promise.allSettled(this.sessions.values());
     this.sessions.clear();
     await Promise.all(sessions.filter(({ status }) => status === 'fulfilled').map(({ value }) => value.release?.()));
-  }
-}
-
-class PoolWorker {
-  constructor(url) {
-    this.worker = new Worker(url, { type: 'module' });
-    this.pending = new Map();
-    this.nextId = 1;
-    this.busy = 0;
-    this.models = new Map();
-    this.worker.addEventListener('message', ({ data }) => {
-      const job = this.pending.get(data.id);
-      this.pending.delete(data.id);
-      if (data.error) job.reject(new Error(data.error));
-      else job.resolve(data.outputs);
-    });
-    this.worker.addEventListener('error', (event) => {
-      event.preventDefault();
-      const error = new Error(event.message || 'An inference worker stopped.');
-      for (const job of this.pending.values()) job.reject(error);
-      this.pending.clear();
-    });
-  }
-
-  call(message, transfer = []) {
-    const id = this.nextId;
-    this.nextId += 1;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.worker.postMessage({ ...message, id }, transfer);
-    });
-  }
-
-  load(name, bytes) {
-    if (!this.models.has(name)) {
-      const loading = bytes.then((data) => this.call({ type: 'load', name, bytes: data.slice().buffer }));
-      loading.catch(() => this.models.delete(name));
-      this.models.set(name, loading);
-    }
-    return this.models.get(name);
-  }
-
-  async run(name, feeds) {
-    this.busy += 1;
-    try {
-      const transfer = [];
-      const copies = Object.fromEntries(Object.entries(feeds).map(([key, { data, dims }]) => {
-        const copy = data.slice();
-        transfer.push(copy.buffer);
-        return [key, { data: copy, dims }];
-      }));
-      return await this.call({ type: 'run', name, feeds: copies }, transfer);
-    } finally {
-      this.busy -= 1;
-    }
-  }
-}
-
-export class PoolRunner extends Runner {
-  constructor(config, loadBytes, { workers, threads }) {
-    super(config, { batch: 1 });
-    this.loadBytes = loadBytes;
-    this.bytes = new Map();
-    this.warm = new Map();
-    const url = new URL('../worker/inference.worker.js', import.meta.url);
-    this.pool = Array.from({ length: workers }, () => new PoolWorker(url));
-    this.ready = Promise.all(this.pool.map((worker) => worker.call({ type: 'init', threads })));
-  }
-
-  modelBytes(name) {
-    if (!this.bytes.has(name)) this.bytes.set(name, this.loadBytes(name, this.files[name]));
-    return this.bytes.get(name);
-  }
-
-  warmupFeeds(name) {
-    const plane = INPUT_SIZE * INPUT_SIZE;
-    if (name.startsWith('refiner')) {
-      return {
-        rectified: { data: new Float32Array(3 * plane), dims: [1, 3, INPUT_SIZE, INPUT_SIZE] },
-        flow: { data: new Float32Array(2 * plane), dims: [1, 2, INPUT_SIZE, INPUT_SIZE] },
-      };
-    }
-    return { image: { data: new Float32Array(3 * plane), dims: [1, 3, INPUT_SIZE, INPUT_SIZE] } };
-  }
-
-  session(name) {
-    if (!this.warm.has(name)) {
-      const warming = this.ready.then(() => Promise.all(this.pool.map(async (worker) => {
-        await worker.load(name, this.modelBytes(name));
-        await worker.run(name, this.warmupFeeds(name));
-      }))).then(() => {
-        this.bytes.delete(name);
-      });
-      warming.catch(() => this.warm.delete(name));
-      this.warm.set(name, warming);
-    }
-    return this.warm.get(name);
-  }
-
-  async execute(name, feeds) {
-    await this.session(name);
-    const worker = this.pool.reduce((best, candidate) => (candidate.busy < best.busy ? candidate : best));
-    return worker.run(name, feeds);
-  }
-
-  async release() {
-    this.pool.forEach(({ worker }) => worker.terminate());
   }
 }

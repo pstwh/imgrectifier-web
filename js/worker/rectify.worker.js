@@ -3,7 +3,7 @@ import { fromRGBA, toRGBA } from '../pipeline/image.js';
 import { ESSENTIAL_MODELS, modelFiles } from '../pipeline/models.js';
 import { Rectifier } from '../pipeline/rectifier.js';
 import { ModelStore } from '../runtime/model-store.js';
-import { OrtRunner, PoolRunner } from '../runtime/runner.js';
+import { OrtRunner } from '../runtime/runner.js';
 
 let ready = null;
 let queue = Promise.resolve();
@@ -27,35 +27,47 @@ function sessionOptions(backend) {
   return { executionProviders: [backend], graphOptimizationLevel: 'all' };
 }
 
-function poolShape(cores, isolated, memoryGb) {
-  const memoryLimit = memoryGb >= 8 ? 4 : (memoryGb >= 4 ? 2 : 1);
-  const workers = Math.min(memoryLimit, isolated ? (cores >= 16 ? 4 : (cores >= 8 ? 2 : 1)) : Math.max(1, Math.floor(cores / 2)));
-  const threads = isolated ? Math.max(1, Math.floor(cores / workers)) : 1;
-  return { workers, threads };
+function wasmThreads() {
+  if (!self.crossOriginIsolated) return 1;
+  return Math.max(1, Math.min(16, navigator.hardwareConcurrency || 4));
 }
 
-async function singleWasmRunner(config, store) {
+async function wasmRunner(config, store) {
   const ort = await import(`${ORT_BASE_URL}ort.wasm.min.mjs`);
+  const threads = wasmThreads();
   ort.env.wasm.wasmPaths = ORT_BASE_URL;
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? navigator.hardwareConcurrency || 4 : 1;
+  ort.env.wasm.numThreads = threads;
   ort.env.logLevel = 'error';
-  return new OrtRunner(ort, config, async (name, file) => ort.InferenceSession.create(await store.load(file), sessionOptions('wasm')));
+  const runner = new OrtRunner(
+    ort,
+    config,
+    async (name, file) => ort.InferenceSession.create(await store.load(file), sessionOptions('wasm')),
+    { batch: 1, device: 'wasm' },
+  );
+  return { runner, threads };
 }
 
 async function webgpuRunner(config, store, onFallback) {
   const ort = await import(`${ORT_BASE_URL}ort.webgpu.min.mjs`);
+  const threads = wasmThreads();
   ort.env.wasm.wasmPaths = ORT_BASE_URL;
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? navigator.hardwareConcurrency || 4 : 1;
+  ort.env.wasm.numThreads = threads;
   ort.env.logLevel = 'error';
-  return new OrtRunner(ort, config, async (name, file) => {
-    const bytes = await store.load(file);
-    try {
-      return await ort.InferenceSession.create(bytes, sessionOptions('webgpu'));
-    } catch {
-      onFallback();
-      return ort.InferenceSession.create(bytes, sessionOptions('wasm'));
-    }
-  }, { batch: 4 });
+  const runner = new OrtRunner(
+    ort,
+    config,
+    async (name, file) => {
+      const bytes = await store.load(file);
+      try {
+        return await ort.InferenceSession.create(bytes, sessionOptions('webgpu'));
+      } catch {
+        onFallback();
+        return ort.InferenceSession.create(bytes, sessionOptions('wasm'));
+      }
+    },
+    { batch: 5, device: 'webgpu' },
+  );
+  return { runner, threads };
 }
 
 async function openStore(urls, onProgress) {
@@ -88,23 +100,15 @@ async function setup({ engine, modelsUrls }) {
   const { manifest } = opened;
   const config = await store.json('pipeline.json');
   const files = modelFiles(config);
-  const shape = poolShape(navigator.hardwareConcurrency || 4, self.crossOriginIsolated, navigator.deviceMemory ?? 8);
-  const pooled = backend === 'wasm' && typeof Worker !== 'undefined';
-  if (!pooled) shape.workers = 1;
-  let runner;
-  if (backend === 'webgpu') {
-    runner = await webgpuRunner(config, store, () => post({ type: 'notice', message: 'WebGPU could not run one of the models, it runs on WebAssembly.' }));
-  } else if (pooled) {
-    runner = new PoolRunner(config, (name, file) => store.load(file), shape);
-  } else {
-    runner = await singleWasmRunner(config, store);
-  }
+  const { runner, threads } = backend === 'webgpu'
+    ? await webgpuRunner(config, store, () => post({ type: 'notice', message: 'WebGPU could not run one of the models, it runs on WebAssembly.' }))
+    : await wasmRunner(config, store);
   const essentials = ESSENTIAL_MODELS.filter((name) => name in files);
   expected = store.bytes(essentials.map((name) => files[name]));
   const cached = (await Promise.all(essentials.map((name) => store.cached(files[name])))).every(Boolean);
   post({ type: 'models', version: manifest.version, bytes: expected, cached });
   for (const name of essentials) await runner.session(name);
-  post({ type: 'engine', engine: backend, workers: backend === 'wasm' ? shape.workers : 1, threads: shape.threads });
+  post({ type: 'engine', engine: backend, workers: 1, threads });
   return { runner, rectifier: new Rectifier(runner, config) };
 }
 
